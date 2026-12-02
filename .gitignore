@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data: keep raw downloads out of git
+data/raw/*
+!data/raw/.gitkeep
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
