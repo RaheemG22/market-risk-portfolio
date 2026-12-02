@@ -7,21 +7,92 @@ import pandas as pd
 from src import config
 
 
+YAHOO_CHART_URL = "https://query2.finance.yahoo.com/v8/finance/chart/{ticker}"
+
+
+def parse_yahoo_chart(payload, exchange_tz="Africa/Cairo"):
+    """Turn Yahoo's raw chart JSON into a daily close series (dividend/split adjusted).
+
+    Why not yfinance for EGX stocks: Egypt restarted summer time on 28 Apr 2023,
+    so local midnight that day never existed. Yahoo stamps EGX daily bars at
+    local midnight, and yfinance crashes trying to build that time
+    (NonExistentTimeError). Here we read the raw UTC timestamps and *convert*
+    them to Cairo time, which never fails, then keep just the date.
+    """
+    result = payload["chart"]["result"][0]
+    timestamps = result.get("timestamp") or []
+    indicators = result["indicators"]
+    closes = (indicators.get("adjclose") or [{}])[0].get("adjclose") or indicators["quote"][0]["close"]
+
+    dates = (
+        pd.to_datetime(timestamps, unit="s", utc=True)
+        .tz_convert(exchange_tz)
+        .tz_localize(None)
+        .normalize()
+    )
+    series = pd.Series(closes, index=dates, dtype=float)
+    return series[~series.index.duplicated(keep="last")].dropna()
+
+
+def fetch_yahoo_chart(ticker, start=config.START_DATE):
+    """Download one ticker's daily history straight from Yahoo's chart endpoint."""
+    import requests
+
+    params = {
+        "period1": int(pd.Timestamp(start, tz="UTC").timestamp()),
+        "period2": int(pd.Timestamp.now(tz="UTC").timestamp()),
+        "interval": "1d",
+        "events": "div,split",
+        "includeAdjustedClose": "true",
+    }
+    resp = requests.get(
+        YAHOO_CHART_URL.format(ticker=ticker),
+        params=params,
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return parse_yahoo_chart(resp.json())
+
+
+def _to_naive_dates(index):
+    """Plain calendar dates with no timezone, so FX and EGX rows line up."""
+    index = pd.DatetimeIndex(index)
+    if index.tz is not None:
+        index = index.tz_localize(None)
+    return index.normalize()
+
+
 def download_prices(start=config.START_DATE, refresh=False):
-    """Daily close prices from Yahoo Finance, cached to data/raw/prices.csv."""
+    """Daily close prices from Yahoo Finance, cached to data/raw/prices.csv.
+
+    FX goes through yfinance. EGX stocks (.CA) go through the raw chart
+    endpoint because of the Cairo summer-time bug (see parse_yahoo_chart).
+    """
     cache = config.RAW_DIR / "prices.csv"
     if cache.exists() and not refresh:
         return pd.read_csv(cache, index_col=0, parse_dates=True)
 
     import yfinance as yf  # imported here so the rest works without it
 
-    raw = yf.download(list(config.MARKET_TICKERS), start=start, auto_adjust=True, progress=False)
-    prices = raw["Close"].rename(columns=config.MARKET_TICKERS)
+    egx = [t for t in config.MARKET_TICKERS if t.endswith(".CA")]
+    others = [t for t in config.MARKET_TICKERS if t not in egx]
 
-    missing = [name for name in prices if prices[name].dropna().empty]
+    raw = yf.download(others, start=start, auto_adjust=True, progress=False)
+    prices = raw["Close"].rename(columns=config.MARKET_TICKERS)
+    prices.index = _to_naive_dates(prices.index)
+
+    for ticker in egx:
+        name = config.MARKET_TICKERS[ticker]
+        try:
+            prices = prices.join(fetch_yahoo_chart(ticker, start).rename(name), how="outer")
+        except Exception as err:  # one bad ticker shouldn't kill the whole run
+            warnings.warn(f"{ticker} ({name}) failed: {err}")
+
+    missing = [name for name in config.MARKET_TICKERS.values() if name not in prices or prices[name].dropna().empty]
     if missing:
         warnings.warn(f"No data returned for: {missing}. Check the tickers in config.py.")
-        prices = prices.drop(columns=missing)
+        prices = prices.drop(columns=missing, errors="ignore")
 
     config.RAW_DIR.mkdir(parents=True, exist_ok=True)
     prices.to_csv(cache)
