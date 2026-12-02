@@ -18,7 +18,7 @@ An illustrative treasury book like one an Egyptian bank might hold. Positions ar
 
 | Step | Method | Status |
 |---|---|---|
-| 1 | Data pipeline and portfolio construction | ⏳ Planned |
+| 1 | Data pipeline and portfolio construction | 🔧 Code done, real data pending |
 | 2 | Historical VaR (1-day, 99%) | ⏳ Planned |
 | 3 | Parametric and Monte Carlo VaR, Expected Shortfall | ⏳ Planned |
 | 4 | Backtesting with the Basel traffic-light test | ⏳ Planned |
@@ -42,7 +42,18 @@ reports/     charts, dashboard and the final risk memo
 
 ```bash
 pip install -r requirements.txt
+python -m src.build_dataset      # downloads prices, builds the portfolio, saves daily P&L
+python -m pytest tests           # checks the P&L maths
 ```
+
+**T-bill yields:** there's no free API for these, so copy CBE auction results (91-day and 364-day average accepted yields) into `data/raw/egp_tbill_yields.csv`, using the format in `data/templates/`. Without the file, the pipeline still runs on FX and equities only.
+
+## Data notes and limits
+
+- FX and EGX equity prices come from Yahoo Finance. Some EGX tickers have gaps, and the pipeline warns if one returns nothing.
+- FX trades Mon–Fri and the EGX trades Sun–Thu. Prices are carried forward over short gaps only, so long data holes stay visible.
+- T-bill yields come from auctions, not daily trading, so fixed-income P&L falls on auction days. Real desks use daily secondary-market curves.
+- Fixed-income P&L uses a duration approximation: −modified duration × notional × Δyield.
 
 ## Disclaimer
 
